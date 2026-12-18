@@ -1859,6 +1859,12 @@ func (r *Resolver) ResolveAll() *ResolveStats {
 // stamp terminal edges. ResolveAll retains the historical best-effort API for
 // callers that do not own a lifecycle context.
 func (r *Resolver) ResolveAllContext(ctx context.Context) (retStats *ResolveStats, retErr error) {
+	endFullPass := r.beginFullPass()
+	defer endFullPass()
+	return r.resolveAllContext(ctx)
+}
+
+func (r *Resolver) resolveAllContext(ctx context.Context) (retStats *ResolveStats, retErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -3915,7 +3921,9 @@ func (r *Resolver) buildPassIndexesForPending(pending []*graph.Edge) (clear func
 
 // ResolveFile resolves unresolved edges originating from a specific file.
 func (r *Resolver) ResolveFile(filePath string) *ResolveStats {
-	r.mu.Lock()
+	if !r.lockOrDefer([]string{filePath}, nil, nil) {
+		return &ResolveStats{}
+	}
 	defer r.mu.Unlock()
 	stats := &ResolveStats{}
 	retryOpts := r.retryOptsForFilesLocked([]string{filePath})
@@ -3952,7 +3960,9 @@ func (r *Resolver) ResolveFile(filePath string) *ResolveStats {
 // same four indexes twice per save.
 func (r *Resolver) ResolveFileAndIncoming(filePath string) *ResolveStats {
 	started := time.Now()
-	r.mu.Lock()
+	if !r.lockOrDefer([]string{filePath}, nil, nil) {
+		return &ResolveStats{}
+	}
 	defer r.mu.Unlock()
 	stats := &ResolveStats{}
 	retryOpts := r.retryOptsForFilesLocked([]string{filePath})
@@ -4410,7 +4420,10 @@ func (r *Resolver) resolveFilesAndIncoming(filePaths []string, observe func(star
 	if hook := r.beforeResolveLock; hook != nil {
 		hook()
 	}
-	r.mu.Lock()
+	if !r.lockOrDefer(filePaths, nil, nil) {
+		outcome = "deferred_behind_full_pass"
+		return stats
+	}
 	if observe != nil {
 		mutexAcquired = time.Now()
 	}
@@ -5101,7 +5114,9 @@ func (r *Resolver) runFileAttributionPassesForFileLocked(filePath string) {
 // so an ambiguous name binds no differently and unsafe matches stay
 // pending for the periodic ResolveAll.
 func (r *Resolver) ResolveIncomingForFile(filePath string) *ResolveStats {
-	r.mu.Lock()
+	if !r.lockOrDefer([]string{filePath}, nil, nil) {
+		return &ResolveStats{}
+	}
 	defer r.mu.Unlock()
 	stats := &ResolveStats{}
 	retryOpts := r.retryOptsForFilesLocked([]string{filePath})
@@ -5143,7 +5158,9 @@ func (r *Resolver) ResolveIncomingForNames(names, repoPrefixes []string) *Resolv
 	if len(names) == 0 {
 		return stats
 	}
-	r.mu.Lock()
+	if !r.lockOrDefer(nil, names, repoPrefixes) {
+		return stats
+	}
 	defer r.mu.Unlock()
 	retryOpts := r.retryOptsForNamesLocked(repoPrefixes)
 	allowedRepo := r.allowedRepoFuncForOptsLocked(retryOpts)
