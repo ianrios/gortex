@@ -109,7 +109,8 @@ func TestBuildPostBareAttributionCensusUsesOneLightWalk(t *testing.T) {
 	assert.Empty(t, stats.fallbackReason)
 	assert.Equal(t, resolvedMethod, uniqueSiteCallee(census.callee.bySite[siteKey("pkg/file.go", 9)], "Run"))
 
-	wantBytes := attributionCensusIdentityBytes(graph.EdgeIdentityFor(edges[1])) +
+	wantBytes := attributionCensusCallSiteBytes(edges[0], true) +
+		attributionCensusIdentityBytes(graph.EdgeIdentityFor(edges[1])) +
 		attributionCensusIdentityBytes(graph.EdgeIdentityFor(edges[2])) +
 		attributionCensusIdentityBytes(graph.EdgeIdentityFor(edges[3]))
 	assert.Equal(t, wantBytes, stats.retainedBytes)
@@ -325,4 +326,42 @@ func soleOutTarget(t *testing.T, g *graph.Graph, source string) string {
 	edges := g.GetOutEdges(source)
 	require.Len(t, edges, 1)
 	return edges[0].To
+}
+
+func TestBuildPostBareAttributionCensusFallsBackOnInvalidLimit(t *testing.T) {
+	for name, limits := range map[string]attributionCensusLimits{
+		"zero_candidates": {maxCandidates: 0, maxRetainedBytes: 1 << 20},
+		"zero_bytes":      {maxCandidates: 10, maxRetainedBytes: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &attributionCensusRecordingStore{Store: graph.New()}
+			census, stats := (&Resolver{graph: store}).buildPostBareAttributionCensus(limits)
+			assert.Nil(t, census)
+			assert.Equal(t, "invalid_limit", stats.fallbackReason)
+			assert.Zero(t, store.lightCalls)
+		})
+	}
+}
+
+func TestBuildPostBareAttributionCensusCountsCallSiteIndexInRetainedBytes(t *testing.T) {
+	edges := make([]*graph.Edge, 0, 50)
+	for line := 1; line <= 50; line++ {
+		edges = append(edges, &graph.Edge{
+			From: "caller", To: "repo/pkg/file.go::Worker.Run", Kind: graph.EdgeCalls,
+			FilePath: "pkg/file.go", Line: line,
+		})
+	}
+	store := &attributionCensusRecordingStore{Store: graph.New(), lightEdges: edges}
+	census, stats := (&Resolver{graph: store}).buildPostBareAttributionCensus(attributionCensusLimits{
+		maxCandidates:    10,
+		maxRetainedBytes: 1000,
+	})
+	assert.Nil(t, census, "resolved call sites held in the callee index must count against the byte cap")
+	assert.Equal(t, "retained_byte_cap", stats.fallbackReason)
+	assert.Less(t, stats.rowsScanned, len(edges), "the walk must stop once the cap is crossed")
+	assert.Zero(t, store.callableCalls)
+}
+
+func TestDefaultAttributionCensusCapFitsLargeCorpus(t *testing.T) {
+	assert.Equal(t, int64(256<<20), defaultAttributionCensusLimits.maxRetainedBytes)
 }

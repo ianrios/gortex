@@ -4,13 +4,16 @@ import "github.com/zzet/gortex/internal/graph"
 
 const (
 	postBareAttributionCensusMaxCandidates    = 256 << 10
-	postBareAttributionCensusMaxRetainedBytes = int64(64 << 20)
+	postBareAttributionCensusMaxRetainedBytes = int64(256 << 20)
 	// EdgeIdentity currently carries four string headers and one int. Include
 	// padding plus a small slice/accounting allowance, then add the retained
 	// string bytes below. The estimate deliberately over-counts in-memory
 	// stores (their strings are already graph-owned) so the cap always fails
 	// toward the exact legacy scans, never toward another heap spike.
 	attributionCensusIdentityOverhead = int64(80)
+	// A call-site entry is a map slot, a string header and a slice header on
+	// top of the key and callee bytes added below.
+	attributionCensusCallSiteOverhead = int64(96)
 )
 
 var postBareAttributionCensusKinds = []graph.EdgeKind{
@@ -107,7 +110,14 @@ func (r *Resolver) buildPostBareAttributionCensus(
 		stats.rowsScanned++
 		switch edge.Kind {
 		case graph.EdgeCalls, graph.EdgeReferences:
-			census.callee.indexCallSite(edge)
+			census.retainedBytes += census.callee.indexCallSite(edge)
+			if census.retainedBytes > limits.maxRetainedBytes {
+				stats.fallbackReason = "retained_byte_cap"
+				complete = false
+			}
+		}
+		if !complete {
+			break
 		}
 		switch edge.Kind {
 		case graph.EdgeArgOf, graph.EdgeValueFlow:
@@ -139,6 +149,14 @@ func (r *Resolver) buildPostBareAttributionCensus(
 	census.callee = r.buildCalleeIndex()
 	census.callee.bySite = callSites
 	return census, stats
+}
+
+func attributionCensusCallSiteBytes(e *graph.Edge, newKey bool) int64 {
+	retained := int64(16 + len(e.To))
+	if newKey {
+		retained += attributionCensusCallSiteOverhead + int64(len(siteKey(e.FilePath, e.Line)))
+	}
+	return retained
 }
 
 func attributionCensusIdentityBytes(identity graph.EdgeIdentity) int64 {

@@ -201,12 +201,15 @@ func newCalleeIndex() *calleeIndex {
 
 // indexCallSite records a resolved calls/references edge under its call site so
 // a `*.method` dataflow callee at the same site can reuse its bound target.
-func (idx *calleeIndex) indexCallSite(e *graph.Edge) {
+// It returns the retained-byte estimate of what it added.
+func (idx *calleeIndex) indexCallSite(e *graph.Edge) int64 {
 	if e == nil || e.Line <= 0 || e.FilePath == "" || graph.IsUnresolvedTarget(e.To) {
-		return
+		return 0
 	}
 	k := siteKey(e.FilePath, e.Line)
+	_, seen := idx.bySite[k]
 	idx.bySite[k] = append(idx.bySite[k], e.To)
+	return attributionCensusCallSiteBytes(e, !seen)
 }
 
 func siteKey(file string, line int) string {
