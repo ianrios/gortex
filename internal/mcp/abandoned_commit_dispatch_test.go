@@ -68,3 +68,37 @@ func TestAbandonedUncommittedCallKeepsDispatchCharge(t *testing.T) {
 	require.True(t, res.IsError)
 	assert.Equal(t, int64(1), retained.Load())
 }
+
+// The caller-cancel arm shares the release: a client that hangs up after the
+// bytes are on disk must not leave the handler charged to the dispatcher.
+func TestCancelledCommittedEditReleasesDispatchSlot(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	srv.ToolCallTimeout = 10 * time.Second
+	retained := countDispatchRetentions(t)
+	release := make(chan struct{})
+	defer close(release)
+	committed := make(chan struct{})
+	srv.addTool(
+		mcplib.NewTool("test_commits_then_caller_leaves", mcplib.WithDescription("test-only")),
+		func(ctx context.Context, _ mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+			mutationCommitNoteFrom(ctx).observe(&mutationCommitRecord{
+				kind: physicalMutationCommit, disk: mutationDiskCommitted, commitSeq: 1,
+			})
+			close(committed)
+			<-release
+			return mcplib.NewToolResultText("late"), nil
+		},
+	)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-committed
+		cancel()
+	}()
+	tool := srv.MCPServer().GetTool("test_commits_then_caller_leaves")
+	require.NotNil(t, tool)
+	_, err := tool.Handler(ctx, mcplib.CallToolRequest{
+		Params: mcplib.CallToolParams{Name: "test_commits_then_caller_leaves"},
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, retained.Load(), "a committed edit abandoned by its caller must not hold dispatcher capacity")
+}

@@ -214,11 +214,11 @@ func boundHandler[Req, Res any](
 			// its unfinished physical work through the daemon's bounded drain
 			// accounting, rather than releasing it when this firewall returns.
 			// A call whose bytes are already on disk has only graph refresh left, which
-				// runs on the watcher's own queue; it must not stay charged to the dispatcher.
-				var releaseDispatch func()
-				if kind != "tool" || commitNote.verdict().Status != mutationDiskCommitted {
-					releaseDispatch = retainDispatchCompletion(callCtx)
-				}
+			// runs on the watcher's own queue; it must not stay charged to the dispatcher.
+			var releaseDispatch func()
+			if kind != "tool" || commitNote.verdict().Status != mutationDiskCommitted {
+				releaseDispatch = retainDispatchCompletion(callCtx)
+			}
 			if ctx.Err() != nil {
 				// The *caller* went away (client cancelled, or the transport's
 				// own request lifetime fired first). Report that, not a
