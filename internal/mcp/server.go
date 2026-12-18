@@ -428,6 +428,8 @@ type Server struct {
 	// defaults. sync.Map keeps directly-constructed servers usable.
 	mutationReceipts    sync.Map
 	mutationReindexWait time.Duration
+	// reindexFileOverride replaces the direct reindex in tests.
+	reindexFileOverride func(absPath string) *indexer.IndexResult
 	// Pending or failed batch members only. A successful single edit needs
 	// no receipt-history scan when there is no batch gap to repair.
 	batchRepairCandidates atomic.Int64

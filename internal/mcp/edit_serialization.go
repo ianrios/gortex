@@ -743,21 +743,35 @@ func (s *Server) awaitSourceMutations(ctx context.Context, admission sourceMutat
 		if err := ctx.Err(); err != nil {
 			return mutationReindexOutcome{Err: err}
 		}
-		retirement := s.canonicalProjectionRetirement(admission.inlinePath)
-		var reindexed bool
-		if admission.move != nil {
-			reindexed = admission.move.reindex(ctx, admission.inlinePath)
-		} else {
-			result := s.reindexFileResult(admission.inlinePath, nil)
-			reindexed = result != nil
-			if reindexed && batchPathRepaired(result, admission.inlinePath) {
-				s.repairOlderBatchFailures(admission.inlinePath, admission.inlineSeq)
+		// A reconcile queued behind a whole-graph pass can outlast the tool
+		// deadline. The commit is on disk, so wait up to the publication wait
+		// and answer pending; the reconcile finishes in the background.
+		finished := make(chan bool, 1)
+		go func() {
+			retirement := s.canonicalProjectionRetirement(admission.inlinePath)
+			var reindexed bool
+			if admission.move != nil {
+				reindexed = admission.move.reindex(ctx, admission.inlinePath)
+			} else {
+				result := s.reindexFileResult(admission.inlinePath, nil)
+				reindexed = result != nil
+				if reindexed && batchPathRepaired(result, admission.inlinePath) {
+					s.repairOlderBatchFailures(admission.inlinePath, admission.inlineSeq)
+				}
 			}
+			if reindexed {
+				retirement.run()
+			}
+			finished <- reindexed
+		}()
+		timer := time.NewTimer(s.mutationWaitDuration())
+		defer timer.Stop()
+		select {
+		case reindexed := <-finished:
+			return mutationReindexOutcome{Reindexed: reindexed}
+		case <-timer.C:
+			return mutationReindexOutcome{Pending: true}
 		}
-		if reindexed {
-			retirement.run()
-		}
-		return mutationReindexOutcome{Reindexed: reindexed}
 	}
 	receipt := admission.receipt
 	resumeIntent := suspendSourceMutationWriteIntent(ctx)

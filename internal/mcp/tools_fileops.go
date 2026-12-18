@@ -997,6 +997,9 @@ func (s *Server) reindexFileObserved(absPath string, observer *indexer.ReadRepai
 }
 
 func (s *Server) reindexFileResult(absPath string, observer *indexer.ReadRepairObserver) *indexer.IndexResult {
+	if s.reindexFileOverride != nil {
+		return s.reindexFileOverride(absPath)
+	}
 	if s.multiIndexer != nil {
 		if prefix := s.multiIndexer.RepoForFile(absPath); prefix != "" {
 			result, err := s.multiIndexer.IncrementalReindexRepoObserved(prefix, []string{absPath}, observer)
