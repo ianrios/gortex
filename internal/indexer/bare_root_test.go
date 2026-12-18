@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -561,4 +562,45 @@ func TestWarmRestartWithConfiguredBareRootLeavesConfigAlone(t *testing.T) {
 	boot("first boot", false)
 	f.restart()
 	boot("warm restart", true)
+}
+
+// Warmup loads a configured bare root through its HEAD worktree, so it ends the
+// load with the worktree's path while the record is keyed by the configured root.
+func TestWarmupLoadStateReachesBareRootRecordThroughMappedWorktree(t *testing.T) {
+	git := familyTestGit(t)
+	setup := func(t *testing.T) (repo, mapped string, mi *MultiIndexer) {
+		repo, mainWT := bareFamily(t, git)
+		entry := config.RepoEntry{Path: repo}
+		_, mi, _ = newWorktreeTestIndexer(t, entry)
+		t.Cleanup(func() { _ = mi.Close(context.Background()) })
+		mi.ExpectRepos([]config.RepoEntry{entry})
+		selected := mi.ResolveConfiguredRepos(t.Context(), []config.RepoEntry{entry})
+		require.Len(t, selected, 1)
+		require.True(t, samePathForTest(selected[0].Path, mainWT))
+		return repo, selected[0].Path, mi
+	}
+
+	t.Run("StartRepoLoad", func(t *testing.T) {
+		repo, mapped, mi := setup(t)
+		mi.StartRepoLoad(mapped)
+		rec, _ := mi.RepoLoadFor(repo)
+		require.Equal(t, RepoLoadRunning, rec.State)
+	})
+
+	t.Run("BeginRepoRebuild", func(t *testing.T) {
+		repo, mapped, mi := setup(t)
+		mi.StartRepoLoad(mapped)
+		require.NotNil(t, mi.BeginRepoRebuild(mapped))
+		rec, _ := mi.RepoLoadFor(repo)
+		require.Equal(t, RepoLoadRebuilding, rec.State)
+	})
+
+	t.Run("FinishRepoLoad keeps the job's reason", func(t *testing.T) {
+		repo, mapped, mi := setup(t)
+		mi.StartRepoLoad(mapped)
+		mi.FinishRepoLoad(mapped, errors.New("deferred warmup retry skipped"))
+		rec, _ := mi.RepoLoadFor(repo)
+		require.Equal(t, RepoLoadFailed, rec.State)
+		require.Contains(t, rec.Reason, "deferred warmup retry skipped")
+	})
 }

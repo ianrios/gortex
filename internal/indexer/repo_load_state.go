@@ -531,7 +531,7 @@ func (mi *MultiIndexer) FinishRepoLoad(path string, jobErr error) {
 	if mi == nil {
 		return
 	}
-	root := absRepoRoot(path)
+	root := mi.loadRecordRoot(absRepoRoot(path))
 	snap := mi.repoLoads.load()
 	i, ok := snap.find(root)
 	if !ok || !snap.records[i].State.Loading() {
@@ -683,11 +683,33 @@ func (mi *MultiIndexer) rootOfPrefix(prefix string) string {
 	return ""
 }
 
+// loadRecordRoot is the root of the record a warmup job's path ends. A
+// configured bare root loads through its HEAD worktree, so the job names the
+// worktree while the record is keyed by the configured root.
+func (mi *MultiIndexer) loadRecordRoot(root string) string {
+	if _, ok := mi.repoLoads.load().find(root); ok {
+		return root
+	}
+	configured := root
+	mi.bareRoots.Range(func(key, value any) bool {
+		outcome, _ := value.(bareRootOutcome)
+		if outcome.skip != nil || outcome.worktree == "" || !pathkey.EqualPaths(absRepoRoot(outcome.worktree), root) {
+			return true
+		}
+		if bare, _ := key.(string); bare != "" {
+			configured = absRepoRoot(bare)
+			return false
+		}
+		return true
+	})
+	return configured
+}
+
 func (mi *MultiIndexer) setRepoLoad(path string, mutate func(*RepoLoad) bool) {
 	if mi == nil {
 		return
 	}
-	root := absRepoRoot(path)
+	root := mi.loadRecordRoot(absRepoRoot(path))
 	mi.repoLoads.update(func(records []RepoLoad) ([]RepoLoad, bool) {
 		i, ok := findRepoLoadRecord(records, root)
 		if !ok {
