@@ -150,3 +150,53 @@ func TestResolveAllContextCancelledStillRunsDeferredCalls(t *testing.T) {
 	assert.Equal(t, 0, r.DeferredFileCount())
 	assert.Equal(t, "b.go::Bar", edge.To, "a pass that ends by cancel must still run the work it deferred")
 }
+
+// A pass that ends between a per-file call's failed TryLock and its decision to
+// defer must not lose the call: it runs, because no pass is left to drain it.
+func assertNotLostWhenPassEndsMidDecision(t *testing.T, call func(r *Resolver)) {
+	t.Helper()
+	g, edge := deferralGraph()
+	r := New(g)
+	endPass := r.beginFullPass()
+	g.ResolveMutex().Lock()
+	fired := false
+	deferralRaceHook = func() {
+		if fired {
+			return
+		}
+		fired = true
+		g.ResolveMutex().Unlock()
+		endPass()
+	}
+	t.Cleanup(func() { deferralRaceHook = nil })
+
+	call(r)
+
+	require.True(t, fired, "the call never reached the deferral decision")
+	assert.Equal(t, "b.go::Bar", edge.To, "a call racing the end of the pass was lost")
+	assert.Equal(t, 0, r.DeferredFileCount())
+}
+
+func TestResolveFileSurvivesPassEndingMidDecision(t *testing.T) {
+	assertNotLostWhenPassEndsMidDecision(t, func(r *Resolver) { r.ResolveFile("a.go") })
+}
+
+func TestResolveFileAndIncomingSurvivesPassEndingMidDecision(t *testing.T) {
+	assertNotLostWhenPassEndsMidDecision(t, func(r *Resolver) { r.ResolveFileAndIncoming("a.go") })
+}
+
+func TestResolveFilesAndIncomingSurvivesPassEndingMidDecision(t *testing.T) {
+	assertNotLostWhenPassEndsMidDecision(t, func(r *Resolver) { r.ResolveFilesAndIncoming([]string{"a.go"}) })
+}
+
+func TestResolveIncomingForFileSurvivesPassEndingMidDecision(t *testing.T) {
+	assertNotLostWhenPassEndsMidDecision(t, func(r *Resolver) { r.ResolveIncomingForFile("b.go") })
+}
+
+func TestResolveIncomingForNamesSurvivesPassEndingMidDecision(t *testing.T) {
+	assertNotLostWhenPassEndsMidDecision(t, func(r *Resolver) { r.ResolveIncomingForNames([]string{"Bar"}, nil) })
+}
+
+func TestResolveFilesOutgoingSurvivesPassEndingMidDecision(t *testing.T) {
+	assertNotLostWhenPassEndsMidDecision(t, func(r *Resolver) { r.ResolveFilesOutgoing([]string{"a.go"}) })
+}

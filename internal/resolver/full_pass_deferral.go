@@ -2,7 +2,6 @@ package resolver
 
 import (
 	"sync"
-	"sync/atomic"
 
 	"go.uber.org/zap"
 )
@@ -16,8 +15,8 @@ var fullPassStates sync.Map // *sync.Mutex -> *fullPassState
 // the per-file resolves that arrived meanwhile. A whole-graph pass can hold the
 // mutex for tens of minutes on a large store; a save must not wait for it.
 type fullPassState struct {
-	active atomic.Int32
-	mu     sync.Mutex
+	mu     sync.Mutex // guards every field: the active count and the sets change together
+	active int
 	files  map[string]struct{}
 	names  map[string]struct{}
 	repos  map[string]struct{}
@@ -33,43 +32,56 @@ func fullPassStateFor(mu *sync.Mutex) *fullPassState {
 // the mutex is released.
 func (r *Resolver) beginFullPass() func() {
 	state := fullPassStateFor(r.mu)
-	state.active.Add(1)
+	state.mu.Lock()
+	state.active++
+	state.mu.Unlock()
 	return func() {
-		if state.active.Add(-1) == 0 {
-			r.drainDeferred(state)
+		state.mu.Lock()
+		state.active--
+		if state.active > 0 {
+			state.mu.Unlock()
+			return
 		}
+		r.drainDeferredLocked(state)
 	}
 }
 
-// lockOrDefer takes the resolve mutex, or records the work and returns false
-// when a whole-graph pass holds it. Contention from another per-file pass still
-// waits: that wait is short and keeps ordering unchanged.
+// deferralRaceHook is a test seam between a failed TryLock and the decision
+// to defer; production leaves it nil.
+var deferralRaceHook func()
+
 func (r *Resolver) lockOrDefer(files, names, repos []string) bool {
 	if r.mu.TryLock() {
 		return true
 	}
+	if hook := deferralRaceHook; hook != nil {
+		hook()
+	}
 	state := fullPassStateFor(r.mu)
-	if state.active.Load() == 0 {
+	// The pass count and the record change under one lock, so a pass cannot
+	// end and drain between the check and the record.
+	state.mu.Lock()
+	if state.active == 0 {
+		state.mu.Unlock()
 		r.mu.Lock()
 		return true
 	}
-	state.mu.Lock()
+	if state.files == nil {
+		state.files = map[string]struct{}{}
+	}
+	if state.names == nil {
+		state.names = map[string]struct{}{}
+	}
+	if state.repos == nil {
+		state.repos = map[string]struct{}{}
+	}
 	for _, file := range files {
-		if state.files == nil {
-			state.files = map[string]struct{}{}
-		}
 		state.files[file] = struct{}{}
 	}
 	for _, name := range names {
-		if state.names == nil {
-			state.names = map[string]struct{}{}
-		}
 		state.names[name] = struct{}{}
 	}
 	for _, repo := range repos {
-		if state.repos == nil {
-			state.repos = map[string]struct{}{}
-		}
 		state.repos[repo] = struct{}{}
 	}
 	pending := len(state.files) + len(state.names)
@@ -88,8 +100,8 @@ func (r *Resolver) DeferredFileCount() int {
 	return len(state.files) + len(state.names)
 }
 
-func (r *Resolver) drainDeferred(state *fullPassState) {
-	state.mu.Lock()
+// drainDeferredLocked takes the deferred sets and unlocks state.mu, then runs them.
+func (r *Resolver) drainDeferredLocked(state *fullPassState) {
 	files, names, repos := keysOf(state.files), keysOf(state.names), keysOf(state.repos)
 	state.files, state.names, state.repos = nil, nil, nil
 	state.mu.Unlock()
