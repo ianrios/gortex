@@ -865,6 +865,20 @@ type mutationCommitVerdict struct {
 	Snapshots []mutationCommitSnapshot `json:"mutations,omitempty"`
 }
 
+// onDiskOnly reports that every write is committed: no sibling write is still
+// running, so only graph refresh is left.
+func (v mutationCommitVerdict) onDiskOnly() bool {
+	if v.Status != mutationDiskCommitted {
+		return false
+	}
+	for _, snap := range v.Snapshots {
+		if snap.DiskStatus == mutationDiskInFlight {
+			return false
+		}
+	}
+	return true
+}
+
 func (n *mutationCommitNote) verdict() mutationCommitVerdict {
 	if n == nil {
 		return mutationCommitVerdict{}

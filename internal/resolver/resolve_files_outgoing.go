@@ -42,7 +42,10 @@ func (r *Resolver) ResolveFilesOutgoing(filePaths []string) *ResolveStats {
 			zap.Duration("attribution", attributionDuration),
 			zap.Duration("total", time.Since(started)))
 	}()
-	r.mu.Lock()
+	if !r.lockOrDefer(filePaths, nil, nil) {
+		outcome = "deferred_behind_full_pass"
+		return stats
+	}
 	defer r.mu.Unlock()
 	retryOpts := r.retryOptsForFilesLocked(filePaths)
 	allowedRepo := r.allowedRepoFuncForOptsLocked(retryOpts)

@@ -1,6 +1,8 @@
 package resolver
 
 import (
+	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -92,4 +94,59 @@ func TestDeferredResolveIsReportedAsPending(t *testing.T) {
 	require.Equal(t, 1, r.DeferredFileCount())
 	endPass()
 	assert.Equal(t, 0, r.DeferredFileCount())
+}
+
+func TestResolveFilesOutgoingDefersBehindFullPass(t *testing.T) {
+	assertDeferredUntilPassEnds(t, func(r *Resolver) { r.ResolveFilesOutgoing([]string{"a.go"}) })
+}
+
+// runPassWithPerFileCallInside runs a real ResolveAllContext and, while the
+// pass holds the mutex, makes a per-file call from another goroutine.
+func runPassWithPerFileCallInside(t *testing.T, cancelPass bool) (*Resolver, *graph.Edge, error) {
+	t.Helper()
+	g, edge := deferralGraph()
+	r := New(g)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var once sync.Once
+	r.SetRetryStateBridge(func(RetryTakeOpts) (MasterRetryState, uint64) {
+		once.Do(func() { callFromInsidePass(t, r, cancel, cancelPass) })
+		return MasterRetryState{}, 0
+	}, nil, nil, nil)
+	_, err := r.ResolveAllContext(ctx)
+	return r, edge, err
+}
+
+func callFromInsidePass(t *testing.T, r *Resolver, cancel context.CancelFunc, cancelPass bool) {
+	t.Helper()
+	{
+		returned := make(chan struct{})
+		go func() {
+			r.ResolveFile("a.go")
+			close(returned)
+		}()
+		select {
+		case <-returned:
+			assert.Equal(t, 1, r.DeferredFileCount(), "the call must be recorded while the pass runs")
+		case <-time.After(2 * time.Second):
+			t.Error("per-file resolve waited for a real whole-graph pass instead of deferring")
+		}
+		if cancelPass {
+			cancel()
+		}
+	}
+}
+
+func TestResolveAllContextDefersPerFileCalls(t *testing.T) {
+	r, edge, err := runPassWithPerFileCallInside(t, false)
+	require.NoError(t, err)
+	assert.Equal(t, 0, r.DeferredFileCount(), "the pass must drain what it deferred")
+	assert.Equal(t, "b.go::Bar", edge.To)
+}
+
+func TestResolveAllContextCancelledStillRunsDeferredCalls(t *testing.T) {
+	r, edge, err := runPassWithPerFileCallInside(t, true)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 0, r.DeferredFileCount())
+	assert.Equal(t, "b.go::Bar", edge.To, "a pass that ends by cancel must still run the work it deferred")
 }

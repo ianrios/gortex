@@ -102,3 +102,56 @@ func TestCancelledCommittedEditReleasesDispatchSlot(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Zero(t, retained.Load(), "a committed edit abandoned by its caller must not hold dispatcher capacity")
 }
+
+func registerPartialCommitTool(srv *Server, name string, committed chan<- struct{}, release <-chan struct{}) {
+	srv.addTool(
+		mcplib.NewTool(name, mcplib.WithDescription("test-only multi-file edit")),
+		func(ctx context.Context, _ mcplib.CallToolRequest) (*mcplib.CallToolResult, error) {
+			note := mutationCommitNoteFrom(ctx)
+			note.observe(&mutationCommitRecord{kind: physicalMutationCommit, disk: mutationDiskCommitted, commitSeq: 1})
+			note.observe(&mutationCommitRecord{kind: physicalMutationCommit, disk: mutationDiskInFlight})
+			if committed != nil {
+				close(committed)
+			}
+			<-release
+			return mcplib.NewToolResultText("late"), nil
+		},
+	)
+}
+
+// One file written and a second write still running is physical work, not
+// graph refresh: the call keeps its dispatcher charge.
+func TestAbandonedPartlyCommittedEditKeepsDispatchCharge(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	srv.ToolCallTimeout = 50 * time.Millisecond
+	retained := countDispatchRetentions(t)
+	release := make(chan struct{})
+	defer close(release)
+	registerPartialCommitTool(srv, "test_partial_commit_deadline", nil, release)
+
+	res := callToolByName(t, srv, context.Background(), "test_partial_commit_deadline", nil)
+	require.True(t, res.IsError)
+	assert.Equal(t, int64(1), retained.Load())
+}
+
+func TestCancelledPartlyCommittedEditKeepsDispatchCharge(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	srv.ToolCallTimeout = 10 * time.Second
+	retained := countDispatchRetentions(t)
+	release := make(chan struct{})
+	defer close(release)
+	committed := make(chan struct{})
+	registerPartialCommitTool(srv, "test_partial_commit_cancel", committed, release)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-committed
+		cancel()
+	}()
+	tool := srv.MCPServer().GetTool("test_partial_commit_cancel")
+	require.NotNil(t, tool)
+	_, err := tool.Handler(ctx, mcplib.CallToolRequest{
+		Params: mcplib.CallToolParams{Name: "test_partial_commit_cancel"},
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, int64(1), retained.Load())
+}

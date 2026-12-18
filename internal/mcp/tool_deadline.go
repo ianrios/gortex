@@ -216,7 +216,7 @@ func boundHandler[Req, Res any](
 			// A call whose bytes are already on disk has only graph refresh left, which
 			// runs on the watcher's own queue; it must not stay charged to the dispatcher.
 			var releaseDispatch func()
-			if kind != "tool" || commitNote.verdict().Status != mutationDiskCommitted {
+			if kind != "tool" || !commitNote.verdict().onDiskOnly() {
 				releaseDispatch = retainDispatchCompletion(callCtx)
 			}
 			if ctx.Err() != nil {
