@@ -13,8 +13,9 @@ const repoHasLanguageSQL = `SELECT EXISTS(
    AND (kind <> ? OR data_class IS NOT 'content') AND +view_gen = ?
  )`
 
-// RepoHasLanguageContext answers the existence question with the same node
-// exclusions as RepoLanguageFileCounts, without grouping every file/language.
+// RepoHasLanguageContext answers the existence question with the node
+// exclusions of RepoLanguageFileCounts, counting only named nodes, without
+// grouping every file/language.
 // Cancellation and read errors are distinct from an absent language.
 func (s *Store) RepoHasLanguageContext(ctx context.Context, repoPrefix, language string) (bool, error) {
 	if ctx == nil {
