@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -16,12 +17,12 @@ func TestRepoHasLanguageMatchesFileCountsAndCancellation(t *testing.T) {
 			{"content", "go", "doc", "content"}, {"symbol", "go", "doc", "symbol"}, {"python", "python", "function", ""},
 			{"empty", "", "function", ""}, {"nullable", "go", "doc", ""},
 		} {
-			if _, err := db.Exec(`INSERT INTO nodes(id,view_gen,repo_prefix,file_path,language,kind,name,data_class,meta) VALUES(?,?,?,?,?,?,?,?,?)`, fmt.Sprintf("n-%d", i), gen, row.repo, "file", row.lang, row.kind, "", row.class, []byte(`{}`)); err != nil {
+			if _, err := db.Exec(`INSERT INTO nodes(id,view_gen,repo_prefix,file_path,language,kind,name,data_class,meta) VALUES(?,?,?,?,?,?,?,?,?)`, fmt.Sprintf("n-%d", i), gen, row.repo, "file", row.lang, row.kind, "n", row.class, []byte(`{}`)); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	if _, err := db.Exec(`INSERT INTO nodes(id,view_gen,repo_prefix,file_path,language,kind,name,meta) VALUES('derived',3,'derived','file','go','function','',?)`, []byte(`{}`)); err != nil {
+	if _, err := db.Exec(`INSERT INTO nodes(id,view_gen,repo_prefix,file_path,language,kind,name,meta) VALUES('derived',3,'derived','file','go','function','n',?)`, []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 	check := func() {
@@ -64,5 +65,27 @@ func TestRepoHasLanguageMatchesFileCountsAndCancellation(t *testing.T) {
 	defer cancel()
 	if got, err := s.RepoHasLanguageContext(ctx, "go", "go"); got || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("waiting query got%t/%v", got, err)
+	}
+}
+
+func TestRepoHasLanguageSeeksByRepoAndLanguage(t *testing.T) {
+	db, _ := openGenerationLookupDB(t)
+	seedGenerationLookupRows(t, db, 0, 1, 2000)
+	rows, err := db.Query(`EXPLAIN QUERY PLAN `+repoHasLanguageSQL, "repo", "absent", "module", "doc", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan += detail + "\n"
+	}
+	if !strings.Contains(plan, "nodes_by_repo_language_name (repo_prefix=? AND language=?") {
+		t.Fatalf("absent-language probe is not an index seek on repo and language:\n%s", plan)
 	}
 }
