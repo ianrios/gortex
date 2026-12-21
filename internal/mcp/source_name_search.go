@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/zzet/gortex/internal/graph"
@@ -14,17 +15,18 @@ import (
 
 // Declaration lookup uses the same complete current corpus proof as text
 // search. Its results contain parser facts rather than relationship metadata.
-func (s *Server) handleSourceSearchSymbols(ctx context.Context, req mcp.CallToolRequest, view *requestView, query string, fq fieldQuery, resolved ResolvedScope) (*mcp.CallToolResult, error) {
-	if view.freshness != nil && !view.freshness.deadline.IsZero() {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, view.freshness.deadline)
-		defer cancel()
-	}
-	paths := s.resolvePathFilter(req, fq)
+func (s *Server) handleSourceSearchSymbols(ctx context.Context, req mcp.CallToolRequest, view *requestView, query string, pf pathFilterResult, resolved ResolvedScope) (*mcp.CallToolResult, error) {
+	parentCtx := ctx
+	deadline := s.sourceSearchDeadline(time.Now(), ctx, view)
+	ctx = withSourceSearchDeadline(ctx, deadline)
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithDeadline(ctx, deadline)
+	defer cancel()
+	fq, paths := pf.fq, pf.paths
 	corpus, err := s.sourceSearchSnapshot(ctx, view, paths, resolved)
 	if err != nil {
 		if errors.Is(err, indexer.ErrSourceSearchBudget) {
-			return s.fallbackSourceSearch(ctx, req, view, s.handleSearchSymbols)
+			return s.fallbackSourceSearch(withSourceSearchFallbackDeadline(parentCtx, deadline), req, view, s.handleSearchSymbols)
 		}
 		return mcp.NewToolResultError("search_symbols: " + err.Error()), nil
 	}
@@ -101,7 +103,7 @@ func (s *Server) handleSourceSearchSymbols(ctx context.Context, req mcp.CallTool
 	}
 	nodes = filterNodesByCorpus(nodes, corpusCode)
 	if len(paths) > 0 {
-		nodes = applyPathFilter(nodes, paths)
+		nodes = applyPathFilter(nodes, paths, scopedRepoPrefixes(pf.tracked, resolved.RepoAllow)...)
 	}
 	// Parameters and locals carry the name they bind, so a bare name matches
 	// every one of them: they follow the declarations, as in ranked search,

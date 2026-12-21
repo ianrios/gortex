@@ -1,3 +1,5 @@
+//go:build !gortex_mcp_sharded || gortex_mcp_shard1
+
 package mcp
 
 import (
@@ -6,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
@@ -66,6 +67,17 @@ func TestSourceNameSearchPendingUsesCurrentDeclarations(t *testing.T) {
 	require.Empty(t, answer.Results, "disk deletion must remove the current declaration")
 }
 
+func TestSourceNameSearchShortCallerDeadline(t *testing.T) {
+	srv, root := setupTestServer(t)
+	view := &requestView{sourceScope: "declarations", viewRoot: root}
+	ctx, cancel := context.WithTimeout(withRequestView(context.Background(), view), time.Second)
+	defer cancel()
+	res, err := srv.handleSearchSymbols(ctx, makeReq("search_symbols", map[string]any{"query": "helper", "format": "json"}))
+	require.NoError(t, err)
+	require.False(t, res.IsError, viewResultText(t, res))
+	require.Contains(t, viewResultText(t, res), "main.go::helper")
+}
+
 func TestSourceNameSearchCoverage(t *testing.T) {
 	srv, root := setupTestServer(t)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "hidden_test.go"), []byte("package main\nfunc TestHidden() {}\n"), 0o644))
@@ -117,7 +129,7 @@ func TestSourceNameSearchQualifiedNamePrefilter(t *testing.T) {
 	ctx := withRequestView(context.Background(), view)
 	req := mcplib.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"query": "Client.Send", "path": "client.go"}
-	res, err := srv.handleSourceSearchSymbols(ctx, req, view, "Client.Send", fieldQuery{}, ResolvedScope{})
+	res, err := srv.handleSourceSearchSymbols(ctx, req, view, "Client.Send", pathFilterResult{paths: []string{"client.go"}}, ResolvedScope{})
 	require.NoError(t, err)
 	require.False(t, res.IsError, viewResultText(t, res))
 	require.Contains(t, viewResultText(t, res), "client.go::Client.Send")
@@ -130,7 +142,7 @@ func TestSourceNameSearchListsBindingsAfterDeclarations(t *testing.T) {
 	view := &requestView{sourceScope: "declarations", viewRoot: root}
 	req := mcplib.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"query": "idx", "max_per_file": 10}
-	res, err := srv.handleSourceSearchSymbols(withRequestView(t.Context(), view), req, view, "idx", fieldQuery{}, ResolvedScope{})
+	res, err := srv.handleSourceSearchSymbols(withRequestView(t.Context(), view), req, view, "idx", pathFilterResult{}, ResolvedScope{})
 	require.NoError(t, err)
 	require.False(t, res.IsError, viewResultText(t, res))
 	var answer struct {
@@ -155,7 +167,7 @@ func TestSourceNameSearchUTF16Declarations(t *testing.T) {
 	view := &requestView{sourceScope: "declarations", viewRoot: root}
 	req := mcplib.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"query": "DecodedDeclaration", "path": "current.go"}
-	res, err := srv.handleSourceSearchSymbols(withRequestView(t.Context(), view), req, view, "DecodedDeclaration", fieldQuery{}, ResolvedScope{})
+	res, err := srv.handleSourceSearchSymbols(withRequestView(t.Context(), view), req, view, "DecodedDeclaration", pathFilterResult{paths: []string{"current.go"}}, ResolvedScope{})
 	require.NoError(t, err)
 	require.False(t, res.IsError, viewResultText(t, res))
 	require.Contains(t, viewResultText(t, res), "current.go::DecodedDeclaration")
@@ -183,31 +195,6 @@ func TestSourceNameSearchRetainsGraphDispatchForGraphRequirements(t *testing.T) 
 	require.Nil(t, resolve(map[string]any{"query": "Keeper"}, capabilityRequest{requireComplete: true}))
 }
 
-type sourceNameCountingExtractor struct {
-	parser.Extractor
-	mu    sync.Mutex
-	paths []string
-}
-
-func (e *sourceNameCountingExtractor) Extract(path string, content []byte) (*parser.ExtractionResult, error) {
-	e.mu.Lock()
-	e.paths = append(e.paths, path)
-	e.mu.Unlock()
-	return e.Extractor.Extract(path, content)
-}
-
-func (e *sourceNameCountingExtractor) snapshotPaths() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return append([]string(nil), e.paths...)
-}
-
-func (e *sourceNameCountingExtractor) resetPaths() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.paths = nil
-}
-
 func TestSourceNameGoEscapesDoNotParseUnrelatedFiles(t *testing.T) {
 	reg := parser.NewRegistry()
 	languages.RegisterAll(reg)
@@ -224,7 +211,7 @@ func TestSourceNameGoEscapesDoNotParseUnrelatedFiles(t *testing.T) {
 	ctx := withRequestView(context.Background(), view)
 	req := mcplib.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"query": "MatchedName"}
-	result, err := srv.handleSourceSearchSymbols(ctx, req, view, "MatchedName", fieldQuery{}, ResolvedScope{})
+	result, err := srv.handleSourceSearchSymbols(ctx, req, view, "MatchedName", pathFilterResult{}, ResolvedScope{})
 	require.NoError(t, err)
 	require.False(t, result.IsError, viewResultText(t, result))
 	require.Equal(t, []string{"target.go"}, counting.snapshotPaths())
@@ -235,7 +222,7 @@ func TestSourceNameGoEscapesDoNotParseUnrelatedFiles(t *testing.T) {
 	require.Equal(t, float64(1), evidence["files_parsed"])
 	require.Contains(t, viewResultText(t, result), "target.go::MatchedName")
 	counting.resetPaths()
-	result, err = srv.handleSourceSearchSymbols(ctx, req, view, "étude", fieldQuery{}, ResolvedScope{})
+	result, err = srv.handleSourceSearchSymbols(ctx, req, view, "étude", pathFilterResult{}, ResolvedScope{})
 	require.NoError(t, err)
 	require.False(t, result.IsError, viewResultText(t, result))
 	require.Equal(t, []string{"target.go"}, counting.snapshotPaths())
@@ -255,7 +242,7 @@ func TestSourceNameNonGoEscapesKeepConservativeExtraction(t *testing.T) {
 	ctx := withRequestView(context.Background(), view)
 	req := mcplib.CallToolRequest{}
 	req.Params.Arguments = map[string]any{"query": "AbsentName"}
-	result, err := srv.handleSourceSearchSymbols(ctx, req, view, "AbsentName", fieldQuery{}, ResolvedScope{})
+	result, err := srv.handleSourceSearchSymbols(ctx, req, view, "AbsentName", pathFilterResult{}, ResolvedScope{})
 	require.NoError(t, err)
 	require.False(t, result.IsError, viewResultText(t, result))
 	require.Equal(t, []string{"escaped.java"}, counting.snapshotPaths())
